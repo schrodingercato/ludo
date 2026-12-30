@@ -109,7 +109,10 @@
           <button id="themeBtn" type="button" class="icon-btn" title="Mode Gelap/Terang" aria-label="Mode Gelap/Terang">
             🌙
           </button>
-          <button id="soundBtn" type="button" class="icon-btn" title="Suara Nyala/Mati" aria-label="Suara Nyala/Mati">
+          <button id="bgmBtn" type="button" class="icon-btn icon-btn-muted" title="Musik Latar (BGM)" aria-label="Musik Latar">
+            🎵
+          </button>
+          <button id="soundBtn" type="button" class="icon-btn" title="Suara Efek Nyala/Mati" aria-label="Suara Efek Nyala/Mati">
             🔊
           </button>
         </div>
@@ -193,6 +196,15 @@
           <!-- Minimal Reactions Bar -->
           <section class="card reactions-card" aria-label="Reaksi">
             <div class="reactions-row" id="reactionsRow"></div>
+          </section>
+
+          <!-- Discord-style Soundboard -->
+          <section class="card soundboard-card" aria-label="Soundboard">
+            <div class="soundboard-header">
+              <span class="soundboard-title">Soundboard</span>
+              <span class="soundboard-hint">Terdengar di kedua perangkat</span>
+            </div>
+            <div class="soundboard-grid" id="soundboardGrid"></div>
           </section>
 
           <!-- Minimal Chat (Online Mode) -->
