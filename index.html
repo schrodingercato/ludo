@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src wss://broker.emqx.io:8084 wss://broker.hivemq.com:8884; object-src 'none'; base-uri 'self'; form-action 'none';">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#f6f7f9">
+  <title>Ludo Online — 2 Pemain</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body data-theme="light">
+  <div class="app-shell">
+
+    <!-- ==================== LOBBY VIEW ==================== -->
+    <main id="lobbyView" class="lobby-view">
+      <header class="lobby-hero">
+        <h1 class="brand-title">LUDO</h1>
+        <p class="brand-subtitle">Online 2 pemain via link. Tanpa login, tanpa install.</p>
+      </header>
+
+      <!-- Auto-detected invite banner when opened via #room=CODE -->
+      <section id="inviteBanner" class="card invite-banner hidden" aria-live="polite">
+        <div class="invite-banner-label">Room ditemukan</div>
+        <div class="invite-banner-code" id="inviteRoomLabel"></div>
+      </section>
+
+      <section class="card lobby-card">
+        <div class="field-group">
+          <label for="playerNameInput" class="field-label">Nama Pemain</label>
+          <input
+            id="playerNameInput"
+            type="text"
+            class="text-input"
+            maxlength="16"
+            placeholder="Player 1"
+            autocomplete="off"
+          >
+        </div>
+
+        <div class="mode-divider"><span>Main Online</span></div>
+
+        <!-- Primary Invite Join (shown only when #room= hash is present) -->
+        <div id="directJoinBox" class="direct-join-box hidden">
+          <button id="directJoinBtn" type="button" class="btn btn-primary btn-lg btn-full">
+            Gabung ke Room
+          </button>
+          <button id="cancelInviteBtn" type="button" class="btn btn-ghost btn-sm btn-full">
+            Buat room baru saja
+          </button>
+        </div>
+
+        <!-- Standard Online Controls -->
+        <div id="standardOnlineBox" class="online-actions">
+          <button id="createRoomBtn" type="button" class="btn btn-primary btn-lg btn-full">
+            Buat Room Baru
+          </button>
+
+          <div class="join-row">
+            <input
+              id="joinCodeInput"
+              type="text"
+              class="text-input code-input"
+              maxlength="40"
+              placeholder="Kode room atau link"
+              autocomplete="off"
+            >
+            <button id="joinRoomBtn" type="button" class="btn btn-secondary">
+              Gabung
+            </button>
+          </div>
+          <p id="lobbyError" class="error-text hidden" role="alert"></p>
+        </div>
+
+        <div class="mode-divider"><span>Offline</span></div>
+
+        <div class="secondary-modes">
+          <button id="localModeBtn" type="button" class="btn btn-outline">
+            2P Satu Perangkat
+          </button>
+          <button id="botModeBtn" type="button" class="btn btn-outline">
+            Lawan Bot
+          </button>
+        </div>
+      </section>
+
+      <footer class="lobby-footer">
+        <p>Koneksi terenkripsi E2E • Siap dimainkan di HP &amp; desktop</p>
+      </footer>
+    </main>
+
+    <!-- ==================== GAME VIEW ==================== -->
+    <main id="gameView" class="game-view hidden">
+      <!-- Top Bar -->
+      <header class="game-topbar">
+        <div class="topbar-left">
+          <button id="leaveBtn" type="button" class="icon-btn" title="Kembali ke Menu" aria-label="Kembali ke Menu">
+            ←
+          </button>
+          <div class="room-pill" id="roomPill">
+            <span id="connDot" class="conn-dot dot-offline" aria-hidden="true"></span>
+            <span id="connLabel" class="conn-label">Offline</span>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <button id="shareRoomBtn" type="button" class="btn btn-chip hidden" title="Bagikan Link Room">
+            Salin Link
+          </button>
+          <button id="themeBtn" type="button" class="icon-btn" title="Mode Gelap/Terang" aria-label="Mode Gelap/Terang">
+            🌙
+          </button>
+          <button id="soundBtn" type="button" class="icon-btn" title="Suara Nyala/Mati" aria-label="Suara Nyala/Mati">
+            🔊
+          </button>
+        </div>
+      </header>
+
+      <!-- Waiting for Opponent Banner -->
+      <section id="waitingBanner" class="card waiting-banner hidden" aria-live="polite">
+        <div class="waiting-top">
+          <div>
+            <div class="waiting-title">Menunggu pemain kedua masuk...</div>
+            <div class="waiting-code-row">
+              Kode Room: <strong id="waitingCodeText" class="mono-code"></strong>
+            </div>
+          </div>
+          <div class="waiting-actions">
+            <button id="copyLinkBtn" type="button" class="btn btn-primary btn-sm">Salin Link</button>
+            <button id="waShareBtn" type="button" class="btn btn-outline btn-sm">WhatsApp</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Players Score & Turn Header -->
+      <section class="players-bar" aria-label="Status Pemain">
+        <div id="playerCardTop" class="player-card player-card-p2">
+          <div class="player-avatar" id="avatarTop" aria-hidden="true">
+            <span class="color-dot dot-p1"></span>
+          </div>
+          <div class="player-meta">
+            <div class="player-name-row">
+              <span id="nameTop" class="player-name">Menunggu...</span>
+              <span id="scoreTop" class="player-score">0</span>
+            </div>
+            <div class="player-sub" id="subTop">0/4 selesai</div>
+          </div>
+        </div>
+
+        <div class="vs-badge" aria-hidden="true">VS</div>
+
+        <div id="playerCardBottom" class="player-card player-card-p1">
+          <div class="player-avatar" id="avatarBottom" aria-hidden="true">
+            <span class="color-dot dot-p0"></span>
+          </div>
+          <div class="player-meta">
+            <div class="player-name-row">
+              <span id="nameBottom" class="player-name">Player 1</span>
+              <span id="scoreBottom" class="player-score">0</span>
+            </div>
+            <div class="player-sub" id="subBottom">0/4 selesai</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Main Play Stage: Board + Controls -->
+      <div class="play-stage">
+        <section class="board-wrapper" aria-label="Papan Ludo">
+          <div id="boardContainer" class="board-container">
+            <div id="floatingLayer" class="floating-layer" aria-hidden="true"></div>
+            <div id="chatToast" class="chat-toast hidden" aria-live="polite"></div>
+          </div>
+        </section>
+
+        <aside class="control-panel">
+          <!-- Dice & Turn Card -->
+          <section class="card dice-card">
+            <div class="turn-status-row">
+              <span id="turnIndicator" class="turn-indicator">Giliran Anda</span>
+              <span id="sixStreakBadge" class="streak-badge hidden">6×1</span>
+            </div>
+
+            <div class="dice-stage">
+              <button id="diceBtn" type="button" class="dice-btn" aria-label="Kocok Dadu">
+                <div id="diceFace" class="dice-face" data-value="6"></div>
+              </button>
+              <div class="dice-hint-col">
+                <div id="diceActionLabel" class="dice-action-label">Klik dadu untuk kocok</div>
+                <p id="eventLog" class="event-log" aria-live="polite">Siap dimulai.</p>
+              </div>
+            </div>
+          </section>
+
+          <!-- Minimal Reactions Bar -->
+          <section class="card reactions-card" aria-label="Reaksi">
+            <div class="reactions-row" id="reactionsRow"></div>
+          </section>
+
+          <!-- Minimal Chat (Online Mode) -->
+          <section id="chatCard" class="card chat-card hidden" aria-label="Chat">
+            <div id="chatHistory" class="chat-history" aria-live="polite"></div>
+            <form id="chatForm" class="chat-form">
+              <input
+                id="chatInput"
+                type="text"
+                class="text-input chat-input"
+                maxlength="120"
+                placeholder="Tulis pesan..."
+                autocomplete="off"
+              >
+              <button type="submit" class="btn btn-primary btn-sm">Kirim</button>
+            </form>
+          </section>
+        </aside>
+      </div>
+    </main>
+  </div>
+
+  <!-- ==================== MODALS ==================== -->
+  <div id="shareModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="shareModalTitle">
+    <div class="card modal-card">
+      <h2 id="shareModalTitle" class="modal-title">Bagikan Room</h2>
+      <p class="modal-desc">Kirim link atau kode room ini ke pemain kedua untuk bergabung.</p>
+      <div class="share-code-box">
+        <span class="share-code-label">Kode Room</span>
+        <strong id="modalRoomCode" class="share-code-value"></strong>
+      </div>
+      <div class="modal-actions">
+        <button id="modalCopyLinkBtn" type="button" class="btn btn-primary btn-full">Salin Link</button>
+        <button id="modalWaBtn" type="button" class="btn btn-outline btn-full">Bagikan ke WhatsApp</button>
+        <button id="closeShareModalBtn" type="button" class="btn btn-ghost btn-full">Tutup</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="leaveModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="leaveModalTitle">
+    <div class="card modal-card">
+      <h2 id="leaveModalTitle" class="modal-title">Keluar dari permainan?</h2>
+      <p class="modal-desc">Permainan saat ini akan diakhiri dan Anda akan kembali ke menu utama.</p>
+      <div class="modal-actions-row">
+        <button id="cancelLeaveBtn" type="button" class="btn btn-outline">Batal</button>
+        <button id="confirmLeaveBtn" type="button" class="btn btn-danger">Keluar</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="winModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="winModalTitle">
+    <div class="card modal-card win-card">
+      <h2 id="winModalTitle" class="modal-title">Selesai</h2>
+      <p id="winModalDesc" class="modal-desc"></p>
+      <div id="winScoreBox" class="win-score-box"></div>
+      <div class="modal-actions">
+        <button id="rematchBtn" type="button" class="btn btn-primary btn-lg btn-full">Main Lagi</button>
+        <button id="winExitBtn" type="button" class="btn btn-ghost btn-full">Kembali ke Menu</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="./ludo-engine.js"></script>
+  <script src="./crypto-net.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
