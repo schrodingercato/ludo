@@ -8,6 +8,22 @@
 
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const REACTION_EMOJIS = Object.freeze(['👍', '😂', '😱', '🔥', '👀', '🎲']);
+  const SOUNDBOARD_ITEMS = Object.freeze([
+    { id: 'boom', icon: '💥', label: 'Boom' },
+    { id: 'airhorn', icon: '🎺', label: 'Horn' },
+    { id: 'rimshot', icon: '🥁', label: 'Rimshot' },
+    { id: 'sad', icon: '📉', label: 'Wah-Wah' },
+    { id: 'ding', icon: '🔔', label: 'Ding' },
+    { id: 'boing', icon: '🌀', label: 'Boing' },
+    { id: 'clap', icon: '👏', label: 'Clap' },
+    { id: 'fanfare', icon: '🏆', label: 'Tada' }
+  ]);
+  const SOUNDBOARD_MAP = Object.freeze(
+    SOUNDBOARD_ITEMS.reduce(function (acc, item) {
+      acc[item.id] = item;
+      return acc;
+    }, {})
+  );
 
   // 3x3 dice pip layout positions (indices 0..8)
   const DICE_PIPS = Object.freeze({
@@ -19,13 +35,16 @@
     6: [0, 2, 3, 5, 6, 8]
   });
 
-  /* ---- Synthesized Web Audio Sound Effects ---- */
+  /* ---- Synthesized Web Audio Sound Effects, Soundboard & Optional Lo-Fi BGM ---- */
   const SoundFX = (function () {
     let ctx = null;
     let enabled = true;
+    let bgmOn = false;
+    let bgmTimer = null;
+    let bgmStep = 0;
 
-    function ensureCtx() {
-      if (!enabled) return null;
+    function ensureCtx(forceForBgm) {
+      if (!forceForBgm && !enabled) return null;
       if (!ctx) {
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
         if (!AudioCtx) return null;
@@ -37,30 +56,174 @@
       return ctx;
     }
 
-    function tone(freq, duration, type, volume, delay) {
-      const c = ensureCtx();
+    function tone(freq, duration, type, volume, delay, endFreq) {
+      const c = ensureCtx(false);
       if (!c) return;
       const start = c.currentTime + (delay || 0);
       const osc = c.createOscillator();
       const gain = c.createGain();
       osc.type = type || 'sine';
       osc.frequency.setValueAtTime(freq, start);
+      if (typeof endFreq === 'number') {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), start + duration);
+      }
       gain.gain.setValueAtTime(0.0001, start);
       gain.gain.exponentialRampToValueAtTime(volume || 0.08, start + 0.012);
       gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
       osc.connect(gain);
       gain.connect(c.destination);
       osc.start(start);
-      osc.stop(start + duration + 0.02);
+      osc.stop(start + duration + 0.03);
+    }
+
+    function noiseBurst(duration, volume, delay, filterFreq, filterType) {
+      const c = ensureCtx(false);
+      if (!c) return;
+      const sampleCount = Math.max(1, Math.floor(c.sampleRate * duration));
+      const buffer = c.createBuffer(1, sampleCount, c.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < sampleCount; i++) {
+        data[i] = Math.random() * 2 - 1;
+      }
+      const src = c.createBufferSource();
+      src.buffer = buffer;
+
+      const filter = c.createBiquadFilter();
+      filter.type = filterType || 'bandpass';
+      filter.frequency.value = filterFreq || 1200;
+
+      const start = c.currentTime + (delay || 0);
+      const gain = c.createGain();
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.exponentialRampToValueAtTime(volume || 0.08, start + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(c.destination);
+      src.start(start);
+      src.stop(start + duration + 0.02);
+    }
+
+    // Gentle chill electric-piano lo-fi chord loop (Cma7 -> Am7 -> Fmaj7 -> G6)
+    const BGM_CHORDS = [
+      [261.63, 329.63, 392.00, 493.88],
+      [220.00, 261.63, 329.63, 392.00],
+      [174.61, 220.00, 261.63, 329.63],
+      [196.00, 246.94, 293.66, 329.63]
+    ];
+
+    function playBgmBar() {
+      if (!bgmOn) return;
+      const c = ensureCtx(true);
+      if (!c) return;
+      const chord = BGM_CHORDS[bgmStep % BGM_CHORDS.length];
+      bgmStep += 1;
+      const now = c.currentTime;
+      for (let i = 0; i < chord.length; i++) {
+        const osc = c.createOscillator();
+        const filter = c.createBiquadFilter();
+        const gain = c.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(chord[i], now + i * 0.05);
+        filter.type = 'lowpass';
+        filter.frequency.value = 900;
+        gain.gain.setValueAtTime(0.0001, now + i * 0.05);
+        gain.gain.exponentialRampToValueAtTime(0.018, now + i * 0.05 + 0.14);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 2.35);
+        osc.connect(filter);
+        filter.connect(gain);
+        gain.connect(c.destination);
+        osc.start(now + i * 0.05);
+        osc.stop(now + 2.45);
+      }
+    }
+
+    function playBoardSound(id) {
+      if (!enabled) return;
+      switch (id) {
+        case 'boom':
+          // Iconic deep cinematic Vine boom
+          tone(135, 0.55, 'sine', 0.24, 0, 34);
+          tone(95, 0.48, 'triangle', 0.16, 0, 28);
+          noiseBurst(0.14, 0.09, 0, 180, 'lowpass');
+          break;
+        case 'airhorn':
+          // Classic triple-blast hype airhorn
+          [0, 0.14, 0.28].forEach(function (d, idx) {
+            const dur = idx === 2 ? 0.42 : 0.11;
+            tone(440, dur, 'sawtooth', 0.075, d);
+            tone(446, dur, 'sawtooth', 0.06, d);
+            tone(554.37, dur, 'sawtooth', 0.055, d);
+          });
+          break;
+        case 'rimshot':
+          // Ba-dum-tss!
+          tone(190, 0.09, 'triangle', 0.14, 0, 110);
+          noiseBurst(0.08, 0.12, 0.01, 1400, 'bandpass');
+          tone(150, 0.11, 'triangle', 0.15, 0.16, 85);
+          noiseBurst(0.08, 0.11, 0.17, 1100, 'bandpass');
+          noiseBurst(0.42, 0.11, 0.34, 5200, 'highpass');
+          break;
+        case 'sad':
+          // Classic wah-wah-wah-waaaah trombone
+          tone(311.13, 0.24, 'sawtooth', 0.07, 0.00, 304);
+          tone(293.66, 0.24, 'sawtooth', 0.07, 0.27, 286);
+          tone(277.18, 0.24, 'sawtooth', 0.07, 0.54, 268);
+          tone(261.63, 0.62, 'sawtooth', 0.08, 0.81, 232);
+          break;
+        case 'ding':
+          // Crisp service/boxing bell
+          tone(1174.66, 0.55, 'sine', 0.13, 0);
+          tone(2349.32, 0.36, 'sine', 0.06, 0);
+          tone(3520.00, 0.22, 'sine', 0.03, 0);
+          break;
+        case 'boing':
+          // Cartoon spring boing
+          tone(180, 0.14, 'sine', 0.13, 0.00, 520);
+          tone(520, 0.14, 'sine', 0.11, 0.13, 240);
+          tone(240, 0.18, 'sine', 0.09, 0.26, 460);
+          break;
+        case 'clap':
+          // Burst of applause claps
+          [0, 0.08, 0.15, 0.23, 0.30, 0.39, 0.48, 0.57].forEach(function (d, idx) {
+            noiseBurst(0.065, 0.095 - idx * 0.006, d, 1600 + (idx % 3) * 320, 'bandpass');
+          });
+          break;
+        case 'fanfare':
+          // Classic tada fanfare
+          tone(523.25, 0.13, 'triangle', 0.11, 0.00);
+          tone(659.25, 0.13, 'triangle', 0.11, 0.11);
+          tone(783.99, 0.13, 'triangle', 0.11, 0.22);
+          tone(1046.50, 0.46, 'triangle', 0.13, 0.33);
+          tone(783.99, 0.46, 'sine', 0.08, 0.33);
+          break;
+        default:
+          break;
+      }
     }
 
     return {
       isEnabled: function () { return enabled; },
+      isBgmOn: function () { return bgmOn; },
       toggle: function () {
         enabled = !enabled;
         if (enabled) tone(523.25, 0.08, 'sine', 0.06, 0);
         return enabled;
       },
+      toggleBgm: function () {
+        bgmOn = !bgmOn;
+        if (bgmOn) {
+          bgmStep = 0;
+          playBgmBar();
+          bgmTimer = window.setInterval(playBgmBar, 2400);
+        } else if (bgmTimer) {
+          window.clearInterval(bgmTimer);
+          bgmTimer = null;
+        }
+        return bgmOn;
+      },
+      playBoardSound: playBoardSound,
       dice: function () {
         tone(280, 0.04, 'triangle', 0.05, 0.00);
         tone(340, 0.04, 'triangle', 0.05, 0.06);
@@ -111,6 +274,9 @@
     chatMessages: [],
     toastTimer: null,
     chatToastTimer: null,
+    lastLocalSfxAt: 0,
+    lastRemoteSfxAt: 0,
+    sfxBtns: {},
     pawnEls: [[], []]
   };
 
@@ -137,6 +303,7 @@
     connLabel: document.getElementById('connLabel'),
     shareRoomBtn: document.getElementById('shareRoomBtn'),
     themeBtn: document.getElementById('themeBtn'),
+    bgmBtn: document.getElementById('bgmBtn'),
     soundBtn: document.getElementById('soundBtn'),
 
     waitingBanner: document.getElementById('waitingBanner'),
@@ -167,6 +334,7 @@
     eventLog: document.getElementById('eventLog'),
 
     reactionsRow: document.getElementById('reactionsRow'),
+    soundboardGrid: document.getElementById('soundboardGrid'),
     chatCard: document.getElementById('chatCard'),
     chatHistory: document.getElementById('chatHistory'),
     chatForm: document.getElementById('chatForm'),
@@ -945,6 +1113,66 @@
       });
       el.reactionsRow.appendChild(btn);
     });
+
+    el.soundboardGrid.replaceChildren();
+    app.sfxBtns = {};
+    SOUNDBOARD_ITEMS.forEach(function (item) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'sfx-btn';
+      btn.setAttribute('aria-label', 'Putar suara ' + item.label);
+
+      const iconSpan = document.createElement('span');
+      iconSpan.className = 'sfx-icon';
+      iconSpan.setAttribute('aria-hidden', 'true');
+      iconSpan.textContent = item.icon;
+
+      const labelSpan = document.createElement('span');
+      labelSpan.className = 'sfx-label';
+      labelSpan.textContent = item.label;
+
+      btn.appendChild(iconSpan);
+      btn.appendChild(labelSpan);
+      btn.addEventListener('click', function () {
+        triggerSoundboard(item.id);
+      });
+
+      app.sfxBtns[item.id] = btn;
+      el.soundboardGrid.appendChild(btn);
+    });
+  }
+
+  function showSoundboardBanner(senderName, item) {
+    const pill = document.createElement('div');
+    pill.className = 'sfx-toast-pill';
+    pill.textContent = senderName + '  ' + item.icon + ' ' + item.label;
+    el.floatingLayer.appendChild(pill);
+    window.setTimeout(function () {
+      pill.remove();
+    }, 1650);
+
+    const btn = app.sfxBtns[item.id];
+    if (btn) {
+      btn.classList.add('playing');
+      window.setTimeout(function () {
+        btn.classList.remove('playing');
+      }, 650);
+    }
+  }
+
+  function triggerSoundboard(soundId) {
+    const item = SOUNDBOARD_MAP[soundId];
+    if (!item) return;
+    const now = Date.now();
+    if (now - app.lastLocalSfxAt < 800) return;
+    app.lastLocalSfxAt = now;
+
+    SoundFX.playBoardSound(item.id);
+    showSoundboardBanner(app.names[app.localPlayer], item);
+
+    if (app.mode === 'online' && app.netClient) {
+      app.netClient.send({ type: 'sfx', sound: item.id });
+    }
   }
 
   /* ---- Online Multiplayer Protocol ---- */
@@ -1089,6 +1317,19 @@
         if (typeof msg.emoji === 'string' && REACTION_EMOJIS.indexOf(msg.emoji) !== -1) {
           SoundFX.pop();
           spawnFloatingEmoji(msg.emoji);
+        }
+        break;
+      }
+
+      case 'sfx': {
+        const item = typeof msg.sound === 'string' ? SOUNDBOARD_MAP[msg.sound] : null;
+        if (item) {
+          const now = Date.now();
+          if (now - app.lastRemoteSfxAt >= 600) {
+            app.lastRemoteSfxAt = now;
+            SoundFX.playBoardSound(item.id);
+            showSoundboardBanner(app.names[1 - app.localPlayer], item);
+          }
         }
         break;
       }
@@ -1349,6 +1590,13 @@
       const next = isDark ? 'light' : 'dark';
       document.body.setAttribute('data-theme', next);
       el.themeBtn.textContent = next === 'dark' ? '☀️' : '🌙';
+    });
+
+    el.bgmBtn.addEventListener('click', function () {
+      const on = SoundFX.toggleBgm();
+      el.bgmBtn.classList.toggle('icon-btn-muted', !on);
+      el.bgmBtn.classList.toggle('icon-btn-active', on);
+      showToast(on ? 'Musik latar aktif' : 'Musik latar dimatikan');
     });
 
     el.soundBtn.addEventListener('click', function () {
