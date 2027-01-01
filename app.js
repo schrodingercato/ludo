@@ -39,9 +39,9 @@
   const SoundFX = (function () {
     let ctx = null;
     let masterGain = null;
-    let compressor = null;
+    let limiter = null;
     let enabled = true;
-    let volumeLevel = 0.85;
+    let volumeLevel = 1.0;
     let bgmOn = false;
     let bgmTimer = null;
     let bgmStep = 0;
@@ -51,18 +51,20 @@
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
         if (!AudioCtx) return null;
         ctx = new AudioCtx();
-        compressor = ctx.createDynamicsCompressor();
-        compressor.threshold.setValueAtTime(-14, ctx.currentTime);
-        compressor.knee.setValueAtTime(18, ctx.currentTime);
-        compressor.ratio.setValueAtTime(6, ctx.currentTime);
-        compressor.attack.setValueAtTime(0.003, ctx.currentTime);
-        compressor.release.setValueAtTime(0.18, ctx.currentTime);
 
+        // Master gain feeds a -1 dBFS brickwall limiter so output is full Discord loudness without clipping
         masterGain = ctx.createGain();
-        masterGain.gain.setValueAtTime(enabled ? volumeLevel : 0, ctx.currentTime);
+        masterGain.gain.setValueAtTime(enabled ? volumeLevel * 1.6 : 0, ctx.currentTime);
 
-        compressor.connect(masterGain);
-        masterGain.connect(ctx.destination);
+        limiter = ctx.createDynamicsCompressor();
+        limiter.threshold.setValueAtTime(-1, ctx.currentTime);
+        limiter.knee.setValueAtTime(0, ctx.currentTime);
+        limiter.ratio.setValueAtTime(20, ctx.currentTime);
+        limiter.attack.setValueAtTime(0.001, ctx.currentTime);
+        limiter.release.setValueAtTime(0.08, ctx.currentTime);
+
+        masterGain.connect(limiter);
+        limiter.connect(ctx.destination);
       }
       return ctx;
     }
@@ -73,7 +75,6 @@
       if (c.state === 'suspended') {
         c.resume().catch(function () {});
       }
-      // 1-sample silent buffer unlocks iOS Safari audio reliably on first touch
       try {
         const buf = c.createBuffer(1, 1, 22050);
         const src = c.createBufferSource();
@@ -83,7 +84,6 @@
       } catch (_e) {}
     }
 
-    // Unlock audio on the very first user interaction anywhere in the app
     ['pointerdown', 'touchstart', 'keydown'].forEach(function (evt) {
       document.addEventListener(evt, unlockAudio, { passive: true, once: true });
     });
@@ -94,25 +94,36 @@
       if (!c) return;
       if (c.state === 'suspended') {
         c.resume().then(function () {
-          fn(c, compressor);
+          fn(c, masterGain);
         }).catch(function () {});
       } else {
-        fn(c, compressor);
+        fn(c, masterGain);
       }
     }
 
-    function scheduleTone(c, dest, freq, duration, type, volume, delay, endFreq, filterFreq) {
+    /**
+     * Proper ADSR tone: holds full peak volume through sustainRatio of duration,
+     * then releases smoothly — prevents premature exponential silence.
+     */
+    function scheduleTone(c, dest, freq, duration, type, volume, delay, endFreq, filterFreq, sustainRatio) {
       const start = c.currentTime + (delay || 0);
+      const attack = Math.min(0.012, duration * 0.15);
+      const holdUntil = start + Math.max(attack + 0.005, duration * (sustainRatio || 0.65));
+      const end = start + duration;
+      const peak = volume || 0.7;
+
       const osc = c.createOscillator();
       const gain = c.createGain();
       osc.type = type || 'sine';
       osc.frequency.setValueAtTime(freq, start);
       if (typeof endFreq === 'number') {
-        osc.frequency.exponentialRampToValueAtTime(Math.max(24, endFreq), start + duration);
+        osc.frequency.exponentialRampToValueAtTime(Math.max(30, endFreq), end);
       }
+
       gain.gain.setValueAtTime(0.0001, start);
-      gain.gain.linearRampToValueAtTime(volume || 0.35, start + 0.01);
-      gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+      gain.gain.linearRampToValueAtTime(peak, start + attack);
+      gain.gain.setValueAtTime(peak, holdUntil);
+      gain.gain.linearRampToValueAtTime(0.0001, end);
 
       if (filterFreq) {
         const filter = c.createBiquadFilter();
@@ -126,7 +137,7 @@
 
       gain.connect(dest);
       osc.start(start);
-      osc.stop(start + duration + 0.04);
+      osc.stop(end + 0.03);
     }
 
     function scheduleNoise(c, dest, duration, volume, delay, filterFreq, filterType) {
@@ -144,25 +155,30 @@
       filter.frequency.value = filterFreq || 1400;
 
       const start = c.currentTime + (delay || 0);
+      const holdUntil = start + duration * 0.35;
+      const end = start + duration;
+      const peak = volume || 0.7;
+
       const gain = c.createGain();
       gain.gain.setValueAtTime(0.0001, start);
-      gain.gain.linearRampToValueAtTime(volume || 0.35, start + 0.006);
-      gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+      gain.gain.linearRampToValueAtTime(peak, start + 0.006);
+      gain.gain.setValueAtTime(peak, holdUntil);
+      gain.gain.linearRampToValueAtTime(0.0001, end);
 
       src.connect(filter);
       filter.connect(gain);
       gain.connect(dest);
       src.start(start);
-      src.stop(start + duration + 0.03);
+      src.stop(end + 0.03);
     }
 
     function tone(freq, duration, type, volume, delay, endFreq, filterFreq) {
       runAudio(function (c, dest) {
-        scheduleTone(c, dest, freq, duration, type, volume, delay, endFreq, filterFreq);
+        scheduleTone(c, dest, freq, duration, type, volume, delay, endFreq, filterFreq, 0.55);
       }, false);
     }
 
-    // Warm chill lo-fi chord loop (Cmaj7 -> Am7 -> Fmaj7 -> G6)
+    // Audible chill lo-fi chord loop (Cmaj7 -> Am7 -> Fmaj7 -> G6)
     const BGM_CHORDS = [
       { bass: 130.81, notes: [261.63, 329.63, 392.00, 493.88] },
       { bass: 110.00, notes: [220.00, 261.63, 329.63, 392.00] },
@@ -175,17 +191,15 @@
       runAudio(function (c, dest) {
         const bar = BGM_CHORDS[bgmStep % BGM_CHORDS.length];
         bgmStep += 1;
-        // Warm bass root
-        scheduleTone(c, dest, bar.bass, 2.2, 'sine', 0.14, 0, null, 450);
-        // Gentle Rhodes-like chord strum
+        scheduleTone(c, dest, bar.bass, 2.25, 'triangle', 0.28, 0, null, 520, 0.7);
         for (let i = 0; i < bar.notes.length; i++) {
-          scheduleTone(c, dest, bar.notes[i], 2.15, 'triangle', 0.085, i * 0.055, null, 1100);
+          scheduleTone(c, dest, bar.notes[i], 2.15, 'triangle', 0.16, i * 0.05, null, 1400, 0.7);
         }
-        // Soft lo-fi pulse tick on beats 1 and 3
-        scheduleTone(c, dest, 120, 0.12, 'sine', 0.12, 0.0, 52, null);
-        scheduleNoise(c, dest, 0.05, 0.06, 0.6, 2600, 'highpass');
-        scheduleTone(c, dest, 115, 0.11, 'sine', 0.10, 1.2, 50, null);
-        scheduleNoise(c, dest, 0.05, 0.06, 1.8, 2600, 'highpass');
+        // Soft rhythmic pulse
+        scheduleTone(c, dest, 145, 0.14, 'sine', 0.26, 0.0, 58, null, 0.4);
+        scheduleNoise(c, dest, 0.07, 0.16, 0.6, 2600, 'highpass');
+        scheduleTone(c, dest, 140, 0.13, 'sine', 0.24, 1.2, 55, null, 0.4);
+        scheduleNoise(c, dest, 0.07, 0.16, 1.8, 2600, 'highpass');
       }, true);
     }
 
@@ -193,68 +207,68 @@
       runAudio(function (c, dest) {
         switch (id) {
           case 'boom':
-            // Punchy speaker-friendly Vine boom (fundamental + audible upper harmonics)
-            scheduleTone(c, dest, 195, 0.58, 'triangle', 0.68, 0, 54, 420);
-            scheduleTone(c, dest, 125, 0.62, 'sine', 0.72, 0, 40, null);
-            scheduleTone(c, dest, 280, 0.24, 'sawtooth', 0.28, 0, 72, 520);
-            scheduleNoise(c, dest, 0.16, 0.42, 0, 320, 'lowpass');
+            // Loud punchy Vine boom with full mid-bass harmonics for laptop/phone speakers
+            scheduleTone(c, dest, 220, 0.62, 'sawtooth', 0.65, 0, 58, 480, 0.35);
+            scheduleTone(c, dest, 150, 0.68, 'triangle', 0.90, 0, 48, 360, 0.45);
+            scheduleTone(c, dest, 110, 0.72, 'sine', 0.95, 0, 42, null, 0.5);
+            scheduleNoise(c, dest, 0.22, 0.75, 0, 380, 'lowpass');
             break;
           case 'airhorn':
-            // Classic loud triple-blast MLG airhorn
+            // Full-blast classic MLG triple airhorn
             [0, 0.14, 0.28].forEach(function (d, idx) {
-              const dur = idx === 2 ? 0.48 : 0.11;
-              scheduleTone(c, dest, 466.16, dur, 'sawtooth', 0.34, d, null, 2800);
-              scheduleTone(c, dest, 472.00, dur, 'sawtooth', 0.28, d, null, 2800);
-              scheduleTone(c, dest, 587.33, dur, 'sawtooth', 0.26, d, null, 2800);
-              scheduleTone(c, dest, 932.33, dur, 'square', 0.14, d, null, 2400);
+              const dur = idx === 2 ? 0.52 : 0.115;
+              scheduleTone(c, dest, 466.16, dur, 'sawtooth', 0.55, d, null, 3400, 0.85);
+              scheduleTone(c, dest, 472.50, dur, 'sawtooth', 0.48, d, null, 3400, 0.85);
+              scheduleTone(c, dest, 587.33, dur, 'sawtooth', 0.45, d, null, 3400, 0.85);
+              scheduleTone(c, dest, 932.33, dur, 'square', 0.26, d, null, 2800, 0.85);
             });
             break;
           case 'rimshot':
-            // Loud crisp Ba-dum-tss!
-            scheduleTone(c, dest, 220, 0.11, 'triangle', 0.55, 0, 115, null);
-            scheduleNoise(c, dest, 0.09, 0.48, 0.005, 1600, 'bandpass');
-            scheduleTone(c, dest, 175, 0.13, 'triangle', 0.58, 0.17, 92, null);
-            scheduleNoise(c, dest, 0.09, 0.44, 0.175, 1300, 'bandpass');
-            scheduleNoise(c, dest, 0.50, 0.45, 0.35, 4800, 'highpass');
+            // Punchy Ba-dum-tss!
+            scheduleTone(c, dest, 240, 0.12, 'triangle', 0.85, 0, 120, null, 0.45);
+            scheduleNoise(c, dest, 0.11, 0.80, 0.005, 1600, 'bandpass');
+            scheduleTone(c, dest, 190, 0.14, 'triangle', 0.88, 0.17, 95, null, 0.45);
+            scheduleNoise(c, dest, 0.11, 0.76, 0.175, 1300, 'bandpass');
+            scheduleNoise(c, dest, 0.55, 0.78, 0.35, 4600, 'highpass');
             break;
           case 'sad':
-            // Iconic wah-wah-wah-waaaah brassy trombone
-            scheduleTone(c, dest, 311.13, 0.25, 'sawtooth', 0.32, 0.00, 302, 1600);
-            scheduleTone(c, dest, 155.56, 0.25, 'triangle', 0.24, 0.00, 151, null);
-            scheduleTone(c, dest, 293.66, 0.25, 'sawtooth', 0.32, 0.28, 285, 1600);
-            scheduleTone(c, dest, 146.83, 0.25, 'triangle', 0.24, 0.28, 142, null);
-            scheduleTone(c, dest, 277.18, 0.25, 'sawtooth', 0.32, 0.56, 268, 1600);
-            scheduleTone(c, dest, 138.59, 0.25, 'triangle', 0.24, 0.56, 134, null);
-            scheduleTone(c, dest, 261.63, 0.72, 'sawtooth', 0.36, 0.84, 224, 1500);
-            scheduleTone(c, dest, 130.81, 0.72, 'triangle', 0.26, 0.84, 112, null);
+            // Loud brassy wah-wah-wah-waaaah trombone
+            scheduleTone(c, dest, 311.13, 0.26, 'sawtooth', 0.58, 0.00, 302, 2000, 0.78);
+            scheduleTone(c, dest, 155.56, 0.26, 'triangle', 0.42, 0.00, 151, null, 0.78);
+            scheduleTone(c, dest, 293.66, 0.26, 'sawtooth', 0.58, 0.29, 285, 2000, 0.78);
+            scheduleTone(c, dest, 146.83, 0.26, 'triangle', 0.42, 0.29, 142, null, 0.78);
+            scheduleTone(c, dest, 277.18, 0.26, 'sawtooth', 0.58, 0.58, 268, 2000, 0.78);
+            scheduleTone(c, dest, 138.59, 0.26, 'triangle', 0.42, 0.58, 134, null, 0.78);
+            scheduleTone(c, dest, 261.63, 0.78, 'sawtooth', 0.64, 0.87, 220, 1800, 0.72);
+            scheduleTone(c, dest, 130.81, 0.78, 'triangle', 0.48, 0.87, 110, null, 0.72);
             break;
           case 'ding':
-            // Bright crisp service bell
-            scheduleTone(c, dest, 1174.66, 0.65, 'sine', 0.52, 0, null, null);
-            scheduleTone(c, dest, 2349.32, 0.45, 'sine', 0.28, 0, null, null);
-            scheduleTone(c, dest, 3520.00, 0.28, 'sine', 0.14, 0, null, null);
+            // Loud bright bell
+            scheduleTone(c, dest, 1174.66, 0.68, 'sine', 0.85, 0, null, null, 0.35);
+            scheduleTone(c, dest, 2349.32, 0.48, 'sine', 0.48, 0, null, null, 0.25);
+            scheduleTone(c, dest, 3520.00, 0.30, 'sine', 0.26, 0, null, null, 0.2);
             break;
           case 'boing':
-            // Bouncy cartoon spring boing
-            scheduleTone(c, dest, 210, 0.14, 'sawtooth', 0.34, 0.00, 620, 1800);
-            scheduleTone(c, dest, 620, 0.14, 'sawtooth', 0.32, 0.13, 250, 1800);
-            scheduleTone(c, dest, 250, 0.16, 'triangle', 0.38, 0.26, 560, null);
-            scheduleTone(c, dest, 560, 0.18, 'sine', 0.30, 0.41, 320, null);
+            // Loud bouncy cartoon spring boing
+            scheduleTone(c, dest, 220, 0.14, 'sawtooth', 0.62, 0.00, 680, 2200, 0.75);
+            scheduleTone(c, dest, 680, 0.14, 'sawtooth', 0.58, 0.13, 250, 2200, 0.75);
+            scheduleTone(c, dest, 250, 0.16, 'triangle', 0.68, 0.26, 580, null, 0.75);
+            scheduleTone(c, dest, 580, 0.20, 'sine', 0.58, 0.41, 310, null, 0.65);
             break;
           case 'clap':
-            // Energetic applause burst
-            [0, 0.075, 0.145, 0.22, 0.295, 0.38, 0.465, 0.555].forEach(function (d, idx) {
-              scheduleNoise(c, dest, 0.075, 0.48 - idx * 0.03, d, 1650 + (idx % 3) * 340, 'bandpass');
+            // Loud applause burst
+            [0, 0.07, 0.14, 0.21, 0.285, 0.37, 0.455, 0.545].forEach(function (d, idx) {
+              scheduleNoise(c, dest, 0.085, 0.88 - idx * 0.05, d, 1650 + (idx % 3) * 340, 'bandpass');
             });
             break;
           case 'fanfare':
-            // Classic tada fanfare
-            scheduleTone(c, dest, 523.25, 0.13, 'triangle', 0.40, 0.00, null, null);
-            scheduleTone(c, dest, 659.25, 0.13, 'triangle', 0.40, 0.11, null, null);
-            scheduleTone(c, dest, 783.99, 0.13, 'triangle', 0.42, 0.22, null, null);
-            scheduleTone(c, dest, 1046.50, 0.52, 'sawtooth', 0.28, 0.33, null, 2400);
-            scheduleTone(c, dest, 783.99, 0.52, 'triangle', 0.34, 0.33, null, null);
-            scheduleTone(c, dest, 523.25, 0.52, 'triangle', 0.30, 0.33, null, null);
+            // Loud triumphant tada fanfare
+            scheduleTone(c, dest, 523.25, 0.13, 'sawtooth', 0.46, 0.00, null, 2400, 0.75);
+            scheduleTone(c, dest, 659.25, 0.13, 'sawtooth', 0.46, 0.11, null, 2400, 0.75);
+            scheduleTone(c, dest, 783.99, 0.13, 'sawtooth', 0.48, 0.22, null, 2400, 0.75);
+            scheduleTone(c, dest, 1046.50, 0.56, 'sawtooth', 0.52, 0.33, null, 2800, 0.75);
+            scheduleTone(c, dest, 783.99, 0.56, 'triangle', 0.55, 0.33, null, null, 0.75);
+            scheduleTone(c, dest, 523.25, 0.56, 'triangle', 0.50, 0.33, null, null, 0.75);
             break;
           default:
             break;
@@ -264,7 +278,7 @@
 
     function applyGain() {
       if (masterGain && ctx) {
-        masterGain.gain.setTargetAtTime(enabled ? volumeLevel : 0, ctx.currentTime, 0.02);
+        masterGain.gain.setTargetAtTime(enabled ? volumeLevel * 1.6 : 0, ctx.currentTime, 0.015);
       }
     }
 
@@ -280,7 +294,7 @@
       toggle: function () {
         enabled = !enabled;
         applyGain();
-        if (enabled) tone(587.33, 0.09, 'sine', 0.30, 0);
+        if (enabled) tone(587.33, 0.10, 'sine', 0.55, 0);
         return enabled;
       },
       toggleBgm: function () {
@@ -301,33 +315,33 @@
       },
       playBoardSound: playBoardSound,
       dice: function () {
-        tone(300, 0.045, 'triangle', 0.28, 0.00);
-        tone(380, 0.045, 'triangle', 0.28, 0.06);
-        tone(460, 0.055, 'triangle', 0.30, 0.12);
-        tone(560, 0.07, 'sine', 0.32, 0.18);
+        tone(320, 0.055, 'triangle', 0.58, 0.00);
+        tone(400, 0.055, 'triangle', 0.58, 0.06);
+        tone(480, 0.065, 'triangle', 0.62, 0.12);
+        tone(580, 0.085, 'sine', 0.66, 0.18);
       },
       hop: function (stepIdx) {
-        const base = 440 + Math.min(stepIdx, 8) * 38;
-        tone(base, 0.08, 'sine', 0.32, 0);
+        const base = 440 + Math.min(stepIdx, 8) * 40;
+        tone(base, 0.095, 'sine', 0.64, 0);
       },
       capture: function () {
-        tone(520, 0.09, 'sawtooth', 0.28, 0.0, null, 1800);
-        tone(360, 0.11, 'sawtooth', 0.28, 0.08, null, 1600);
-        tone(220, 0.18, 'triangle', 0.38, 0.16, 150);
+        tone(520, 0.10, 'sawtooth', 0.52, 0.0, null, 2000);
+        tone(360, 0.12, 'sawtooth', 0.52, 0.08, null, 1800);
+        tone(220, 0.20, 'triangle', 0.68, 0.16, 150);
       },
       home: function () {
-        tone(523.25, 0.11, 'sine', 0.36, 0.00);
-        tone(659.25, 0.11, 'sine', 0.36, 0.08);
-        tone(783.99, 0.18, 'sine', 0.40, 0.16);
+        tone(523.25, 0.12, 'sine', 0.64, 0.00);
+        tone(659.25, 0.12, 'sine', 0.64, 0.09);
+        tone(783.99, 0.20, 'sine', 0.72, 0.18);
       },
       win: function () {
         const notes = [523.25, 659.25, 783.99, 1046.5];
         notes.forEach(function (n, idx) {
-          tone(n, 0.24, 'triangle', 0.40, idx * 0.11);
+          tone(n, 0.28, 'triangle', 0.72, idx * 0.11);
         });
       },
       pop: function () {
-        tone(680, 0.075, 'sine', 0.26, 0);
+        tone(700, 0.085, 'sine', 0.54, 0);
       }
     };
   })();
