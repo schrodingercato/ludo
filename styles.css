@@ -968,6 +968,23 @@ body[data-theme="dark"] .turn-indicator.turn-p1 {
   color: var(--text-muted);
 }
 
+.volume-control {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.volume-icon {
+  font-size: 0.85rem;
+  line-height: 1;
+}
+
+.volume-slider {
+  width: 84px;
+  accent-color: var(--text-main);
+  cursor: pointer;
+}
+
 .soundboard-grid {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
