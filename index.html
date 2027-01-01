@@ -202,7 +202,18 @@
           <section class="card soundboard-card" aria-label="Soundboard">
             <div class="soundboard-header">
               <span class="soundboard-title">Soundboard</span>
-              <span class="soundboard-hint">Terdengar di kedua perangkat</span>
+              <div class="volume-control">
+                <span class="volume-icon" aria-hidden="true">🔈</span>
+                <input
+                  id="volumeSlider"
+                  type="range"
+                  class="volume-slider"
+                  min="0"
+                  max="100"
+                  value="85"
+                  aria-label="Volume suara"
+                >
+              </div>
             </div>
             <div class="soundboard-grid" id="soundboardGrid"></div>
           </section>
