@@ -38,47 +38,98 @@
   /* ---- Synthesized Web Audio Sound Effects, Soundboard & Optional Lo-Fi BGM ---- */
   const SoundFX = (function () {
     let ctx = null;
+    let masterGain = null;
+    let compressor = null;
     let enabled = true;
+    let volumeLevel = 0.85;
     let bgmOn = false;
     let bgmTimer = null;
     let bgmStep = 0;
 
-    function ensureCtx(forceForBgm) {
-      if (!forceForBgm && !enabled) return null;
+    function createContext() {
       if (!ctx) {
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
         if (!AudioCtx) return null;
         ctx = new AudioCtx();
-      }
-      if (ctx.state === 'suspended') {
-        ctx.resume().catch(function () {});
+        compressor = ctx.createDynamicsCompressor();
+        compressor.threshold.setValueAtTime(-14, ctx.currentTime);
+        compressor.knee.setValueAtTime(18, ctx.currentTime);
+        compressor.ratio.setValueAtTime(6, ctx.currentTime);
+        compressor.attack.setValueAtTime(0.003, ctx.currentTime);
+        compressor.release.setValueAtTime(0.18, ctx.currentTime);
+
+        masterGain = ctx.createGain();
+        masterGain.gain.setValueAtTime(enabled ? volumeLevel : 0, ctx.currentTime);
+
+        compressor.connect(masterGain);
+        masterGain.connect(ctx.destination);
       }
       return ctx;
     }
 
-    function tone(freq, duration, type, volume, delay, endFreq) {
-      const c = ensureCtx(false);
+    function unlockAudio() {
+      const c = createContext();
       if (!c) return;
+      if (c.state === 'suspended') {
+        c.resume().catch(function () {});
+      }
+      // 1-sample silent buffer unlocks iOS Safari audio reliably on first touch
+      try {
+        const buf = c.createBuffer(1, 1, 22050);
+        const src = c.createBufferSource();
+        src.buffer = buf;
+        src.connect(c.destination);
+        src.start(0);
+      } catch (_e) {}
+    }
+
+    // Unlock audio on the very first user interaction anywhere in the app
+    ['pointerdown', 'touchstart', 'keydown'].forEach(function (evt) {
+      document.addEventListener(evt, unlockAudio, { passive: true, once: true });
+    });
+
+    function runAudio(fn, allowWhenMuted) {
+      if (!allowWhenMuted && (!enabled || volumeLevel <= 0)) return;
+      const c = createContext();
+      if (!c) return;
+      if (c.state === 'suspended') {
+        c.resume().then(function () {
+          fn(c, compressor);
+        }).catch(function () {});
+      } else {
+        fn(c, compressor);
+      }
+    }
+
+    function scheduleTone(c, dest, freq, duration, type, volume, delay, endFreq, filterFreq) {
       const start = c.currentTime + (delay || 0);
       const osc = c.createOscillator();
       const gain = c.createGain();
       osc.type = type || 'sine';
       osc.frequency.setValueAtTime(freq, start);
       if (typeof endFreq === 'number') {
-        osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), start + duration);
+        osc.frequency.exponentialRampToValueAtTime(Math.max(24, endFreq), start + duration);
       }
       gain.gain.setValueAtTime(0.0001, start);
-      gain.gain.exponentialRampToValueAtTime(volume || 0.08, start + 0.012);
+      gain.gain.linearRampToValueAtTime(volume || 0.35, start + 0.01);
       gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
-      osc.connect(gain);
-      gain.connect(c.destination);
+
+      if (filterFreq) {
+        const filter = c.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(filterFreq, start);
+        osc.connect(filter);
+        filter.connect(gain);
+      } else {
+        osc.connect(gain);
+      }
+
+      gain.connect(dest);
       osc.start(start);
-      osc.stop(start + duration + 0.03);
+      osc.stop(start + duration + 0.04);
     }
 
-    function noiseBurst(duration, volume, delay, filterFreq, filterType) {
-      const c = ensureCtx(false);
-      if (!c) return;
+    function scheduleNoise(c, dest, duration, volume, delay, filterFreq, filterType) {
       const sampleCount = Math.max(1, Math.floor(c.sampleRate * duration));
       const buffer = c.createBuffer(1, sampleCount, c.sampleRate);
       const data = buffer.getChannelData(0);
@@ -90,130 +141,155 @@
 
       const filter = c.createBiquadFilter();
       filter.type = filterType || 'bandpass';
-      filter.frequency.value = filterFreq || 1200;
+      filter.frequency.value = filterFreq || 1400;
 
       const start = c.currentTime + (delay || 0);
       const gain = c.createGain();
       gain.gain.setValueAtTime(0.0001, start);
-      gain.gain.exponentialRampToValueAtTime(volume || 0.08, start + 0.008);
+      gain.gain.linearRampToValueAtTime(volume || 0.35, start + 0.006);
       gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
 
       src.connect(filter);
       filter.connect(gain);
-      gain.connect(c.destination);
+      gain.connect(dest);
       src.start(start);
-      src.stop(start + duration + 0.02);
+      src.stop(start + duration + 0.03);
     }
 
-    // Gentle chill electric-piano lo-fi chord loop (Cma7 -> Am7 -> Fmaj7 -> G6)
+    function tone(freq, duration, type, volume, delay, endFreq, filterFreq) {
+      runAudio(function (c, dest) {
+        scheduleTone(c, dest, freq, duration, type, volume, delay, endFreq, filterFreq);
+      }, false);
+    }
+
+    // Warm chill lo-fi chord loop (Cmaj7 -> Am7 -> Fmaj7 -> G6)
     const BGM_CHORDS = [
-      [261.63, 329.63, 392.00, 493.88],
-      [220.00, 261.63, 329.63, 392.00],
-      [174.61, 220.00, 261.63, 329.63],
-      [196.00, 246.94, 293.66, 329.63]
+      { bass: 130.81, notes: [261.63, 329.63, 392.00, 493.88] },
+      { bass: 110.00, notes: [220.00, 261.63, 329.63, 392.00] },
+      { bass: 87.31,  notes: [174.61, 220.00, 261.63, 329.63] },
+      { bass: 98.00,  notes: [196.00, 246.94, 293.66, 329.63] }
     ];
 
     function playBgmBar() {
       if (!bgmOn) return;
-      const c = ensureCtx(true);
-      if (!c) return;
-      const chord = BGM_CHORDS[bgmStep % BGM_CHORDS.length];
-      bgmStep += 1;
-      const now = c.currentTime;
-      for (let i = 0; i < chord.length; i++) {
-        const osc = c.createOscillator();
-        const filter = c.createBiquadFilter();
-        const gain = c.createGain();
-        osc.type = 'triangle';
-        osc.frequency.setValueAtTime(chord[i], now + i * 0.05);
-        filter.type = 'lowpass';
-        filter.frequency.value = 900;
-        gain.gain.setValueAtTime(0.0001, now + i * 0.05);
-        gain.gain.exponentialRampToValueAtTime(0.018, now + i * 0.05 + 0.14);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + 2.35);
-        osc.connect(filter);
-        filter.connect(gain);
-        gain.connect(c.destination);
-        osc.start(now + i * 0.05);
-        osc.stop(now + 2.45);
-      }
+      runAudio(function (c, dest) {
+        const bar = BGM_CHORDS[bgmStep % BGM_CHORDS.length];
+        bgmStep += 1;
+        // Warm bass root
+        scheduleTone(c, dest, bar.bass, 2.2, 'sine', 0.14, 0, null, 450);
+        // Gentle Rhodes-like chord strum
+        for (let i = 0; i < bar.notes.length; i++) {
+          scheduleTone(c, dest, bar.notes[i], 2.15, 'triangle', 0.085, i * 0.055, null, 1100);
+        }
+        // Soft lo-fi pulse tick on beats 1 and 3
+        scheduleTone(c, dest, 120, 0.12, 'sine', 0.12, 0.0, 52, null);
+        scheduleNoise(c, dest, 0.05, 0.06, 0.6, 2600, 'highpass');
+        scheduleTone(c, dest, 115, 0.11, 'sine', 0.10, 1.2, 50, null);
+        scheduleNoise(c, dest, 0.05, 0.06, 1.8, 2600, 'highpass');
+      }, true);
     }
 
     function playBoardSound(id) {
-      if (!enabled) return;
-      switch (id) {
-        case 'boom':
-          // Iconic deep cinematic Vine boom
-          tone(135, 0.55, 'sine', 0.24, 0, 34);
-          tone(95, 0.48, 'triangle', 0.16, 0, 28);
-          noiseBurst(0.14, 0.09, 0, 180, 'lowpass');
-          break;
-        case 'airhorn':
-          // Classic triple-blast hype airhorn
-          [0, 0.14, 0.28].forEach(function (d, idx) {
-            const dur = idx === 2 ? 0.42 : 0.11;
-            tone(440, dur, 'sawtooth', 0.075, d);
-            tone(446, dur, 'sawtooth', 0.06, d);
-            tone(554.37, dur, 'sawtooth', 0.055, d);
-          });
-          break;
-        case 'rimshot':
-          // Ba-dum-tss!
-          tone(190, 0.09, 'triangle', 0.14, 0, 110);
-          noiseBurst(0.08, 0.12, 0.01, 1400, 'bandpass');
-          tone(150, 0.11, 'triangle', 0.15, 0.16, 85);
-          noiseBurst(0.08, 0.11, 0.17, 1100, 'bandpass');
-          noiseBurst(0.42, 0.11, 0.34, 5200, 'highpass');
-          break;
-        case 'sad':
-          // Classic wah-wah-wah-waaaah trombone
-          tone(311.13, 0.24, 'sawtooth', 0.07, 0.00, 304);
-          tone(293.66, 0.24, 'sawtooth', 0.07, 0.27, 286);
-          tone(277.18, 0.24, 'sawtooth', 0.07, 0.54, 268);
-          tone(261.63, 0.62, 'sawtooth', 0.08, 0.81, 232);
-          break;
-        case 'ding':
-          // Crisp service/boxing bell
-          tone(1174.66, 0.55, 'sine', 0.13, 0);
-          tone(2349.32, 0.36, 'sine', 0.06, 0);
-          tone(3520.00, 0.22, 'sine', 0.03, 0);
-          break;
-        case 'boing':
-          // Cartoon spring boing
-          tone(180, 0.14, 'sine', 0.13, 0.00, 520);
-          tone(520, 0.14, 'sine', 0.11, 0.13, 240);
-          tone(240, 0.18, 'sine', 0.09, 0.26, 460);
-          break;
-        case 'clap':
-          // Burst of applause claps
-          [0, 0.08, 0.15, 0.23, 0.30, 0.39, 0.48, 0.57].forEach(function (d, idx) {
-            noiseBurst(0.065, 0.095 - idx * 0.006, d, 1600 + (idx % 3) * 320, 'bandpass');
-          });
-          break;
-        case 'fanfare':
-          // Classic tada fanfare
-          tone(523.25, 0.13, 'triangle', 0.11, 0.00);
-          tone(659.25, 0.13, 'triangle', 0.11, 0.11);
-          tone(783.99, 0.13, 'triangle', 0.11, 0.22);
-          tone(1046.50, 0.46, 'triangle', 0.13, 0.33);
-          tone(783.99, 0.46, 'sine', 0.08, 0.33);
-          break;
-        default:
-          break;
+      runAudio(function (c, dest) {
+        switch (id) {
+          case 'boom':
+            // Punchy speaker-friendly Vine boom (fundamental + audible upper harmonics)
+            scheduleTone(c, dest, 195, 0.58, 'triangle', 0.68, 0, 54, 420);
+            scheduleTone(c, dest, 125, 0.62, 'sine', 0.72, 0, 40, null);
+            scheduleTone(c, dest, 280, 0.24, 'sawtooth', 0.28, 0, 72, 520);
+            scheduleNoise(c, dest, 0.16, 0.42, 0, 320, 'lowpass');
+            break;
+          case 'airhorn':
+            // Classic loud triple-blast MLG airhorn
+            [0, 0.14, 0.28].forEach(function (d, idx) {
+              const dur = idx === 2 ? 0.48 : 0.11;
+              scheduleTone(c, dest, 466.16, dur, 'sawtooth', 0.34, d, null, 2800);
+              scheduleTone(c, dest, 472.00, dur, 'sawtooth', 0.28, d, null, 2800);
+              scheduleTone(c, dest, 587.33, dur, 'sawtooth', 0.26, d, null, 2800);
+              scheduleTone(c, dest, 932.33, dur, 'square', 0.14, d, null, 2400);
+            });
+            break;
+          case 'rimshot':
+            // Loud crisp Ba-dum-tss!
+            scheduleTone(c, dest, 220, 0.11, 'triangle', 0.55, 0, 115, null);
+            scheduleNoise(c, dest, 0.09, 0.48, 0.005, 1600, 'bandpass');
+            scheduleTone(c, dest, 175, 0.13, 'triangle', 0.58, 0.17, 92, null);
+            scheduleNoise(c, dest, 0.09, 0.44, 0.175, 1300, 'bandpass');
+            scheduleNoise(c, dest, 0.50, 0.45, 0.35, 4800, 'highpass');
+            break;
+          case 'sad':
+            // Iconic wah-wah-wah-waaaah brassy trombone
+            scheduleTone(c, dest, 311.13, 0.25, 'sawtooth', 0.32, 0.00, 302, 1600);
+            scheduleTone(c, dest, 155.56, 0.25, 'triangle', 0.24, 0.00, 151, null);
+            scheduleTone(c, dest, 293.66, 0.25, 'sawtooth', 0.32, 0.28, 285, 1600);
+            scheduleTone(c, dest, 146.83, 0.25, 'triangle', 0.24, 0.28, 142, null);
+            scheduleTone(c, dest, 277.18, 0.25, 'sawtooth', 0.32, 0.56, 268, 1600);
+            scheduleTone(c, dest, 138.59, 0.25, 'triangle', 0.24, 0.56, 134, null);
+            scheduleTone(c, dest, 261.63, 0.72, 'sawtooth', 0.36, 0.84, 224, 1500);
+            scheduleTone(c, dest, 130.81, 0.72, 'triangle', 0.26, 0.84, 112, null);
+            break;
+          case 'ding':
+            // Bright crisp service bell
+            scheduleTone(c, dest, 1174.66, 0.65, 'sine', 0.52, 0, null, null);
+            scheduleTone(c, dest, 2349.32, 0.45, 'sine', 0.28, 0, null, null);
+            scheduleTone(c, dest, 3520.00, 0.28, 'sine', 0.14, 0, null, null);
+            break;
+          case 'boing':
+            // Bouncy cartoon spring boing
+            scheduleTone(c, dest, 210, 0.14, 'sawtooth', 0.34, 0.00, 620, 1800);
+            scheduleTone(c, dest, 620, 0.14, 'sawtooth', 0.32, 0.13, 250, 1800);
+            scheduleTone(c, dest, 250, 0.16, 'triangle', 0.38, 0.26, 560, null);
+            scheduleTone(c, dest, 560, 0.18, 'sine', 0.30, 0.41, 320, null);
+            break;
+          case 'clap':
+            // Energetic applause burst
+            [0, 0.075, 0.145, 0.22, 0.295, 0.38, 0.465, 0.555].forEach(function (d, idx) {
+              scheduleNoise(c, dest, 0.075, 0.48 - idx * 0.03, d, 1650 + (idx % 3) * 340, 'bandpass');
+            });
+            break;
+          case 'fanfare':
+            // Classic tada fanfare
+            scheduleTone(c, dest, 523.25, 0.13, 'triangle', 0.40, 0.00, null, null);
+            scheduleTone(c, dest, 659.25, 0.13, 'triangle', 0.40, 0.11, null, null);
+            scheduleTone(c, dest, 783.99, 0.13, 'triangle', 0.42, 0.22, null, null);
+            scheduleTone(c, dest, 1046.50, 0.52, 'sawtooth', 0.28, 0.33, null, 2400);
+            scheduleTone(c, dest, 783.99, 0.52, 'triangle', 0.34, 0.33, null, null);
+            scheduleTone(c, dest, 523.25, 0.52, 'triangle', 0.30, 0.33, null, null);
+            break;
+          default:
+            break;
+        }
+      }, false);
+    }
+
+    function applyGain() {
+      if (masterGain && ctx) {
+        masterGain.gain.setTargetAtTime(enabled ? volumeLevel : 0, ctx.currentTime, 0.02);
       }
     }
 
     return {
       isEnabled: function () { return enabled; },
       isBgmOn: function () { return bgmOn; },
+      setVolume: function (pct) {
+        const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+        volumeLevel = clamped / 100;
+        if (clamped > 0 && !enabled) enabled = true;
+        applyGain();
+      },
       toggle: function () {
         enabled = !enabled;
-        if (enabled) tone(523.25, 0.08, 'sine', 0.06, 0);
+        applyGain();
+        if (enabled) tone(587.33, 0.09, 'sine', 0.30, 0);
         return enabled;
       },
       toggleBgm: function () {
         bgmOn = !bgmOn;
         if (bgmOn) {
+          if (!enabled) {
+            enabled = true;
+            applyGain();
+          }
           bgmStep = 0;
           playBgmBar();
           bgmTimer = window.setInterval(playBgmBar, 2400);
@@ -225,33 +301,33 @@
       },
       playBoardSound: playBoardSound,
       dice: function () {
-        tone(280, 0.04, 'triangle', 0.05, 0.00);
-        tone(340, 0.04, 'triangle', 0.05, 0.06);
-        tone(420, 0.05, 'triangle', 0.05, 0.12);
-        tone(500, 0.06, 'sine', 0.06, 0.18);
+        tone(300, 0.045, 'triangle', 0.28, 0.00);
+        tone(380, 0.045, 'triangle', 0.28, 0.06);
+        tone(460, 0.055, 'triangle', 0.30, 0.12);
+        tone(560, 0.07, 'sine', 0.32, 0.18);
       },
       hop: function (stepIdx) {
-        const base = 420 + Math.min(stepIdx, 8) * 35;
-        tone(base, 0.07, 'sine', 0.06, 0);
+        const base = 440 + Math.min(stepIdx, 8) * 38;
+        tone(base, 0.08, 'sine', 0.32, 0);
       },
       capture: function () {
-        tone(500, 0.08, 'sawtooth', 0.05, 0.0);
-        tone(350, 0.10, 'sawtooth', 0.05, 0.08);
-        tone(220, 0.16, 'triangle', 0.07, 0.16);
+        tone(520, 0.09, 'sawtooth', 0.28, 0.0, null, 1800);
+        tone(360, 0.11, 'sawtooth', 0.28, 0.08, null, 1600);
+        tone(220, 0.18, 'triangle', 0.38, 0.16, 150);
       },
       home: function () {
-        tone(523.25, 0.10, 'sine', 0.08, 0.00);
-        tone(659.25, 0.10, 'sine', 0.08, 0.08);
-        tone(783.99, 0.16, 'sine', 0.09, 0.16);
+        tone(523.25, 0.11, 'sine', 0.36, 0.00);
+        tone(659.25, 0.11, 'sine', 0.36, 0.08);
+        tone(783.99, 0.18, 'sine', 0.40, 0.16);
       },
       win: function () {
         const notes = [523.25, 659.25, 783.99, 1046.5];
         notes.forEach(function (n, idx) {
-          tone(n, 0.20, 'triangle', 0.09, idx * 0.11);
+          tone(n, 0.24, 'triangle', 0.40, idx * 0.11);
         });
       },
       pop: function () {
-        tone(660, 0.06, 'sine', 0.04, 0);
+        tone(680, 0.075, 'sine', 0.26, 0);
       }
     };
   })();
@@ -335,6 +411,7 @@
 
     reactionsRow: document.getElementById('reactionsRow'),
     soundboardGrid: document.getElementById('soundboardGrid'),
+    volumeSlider: document.getElementById('volumeSlider'),
     chatCard: document.getElementById('chatCard'),
     chatHistory: document.getElementById('chatHistory'),
     chatForm: document.getElementById('chatForm'),
@@ -1596,12 +1673,18 @@
       const on = SoundFX.toggleBgm();
       el.bgmBtn.classList.toggle('icon-btn-muted', !on);
       el.bgmBtn.classList.toggle('icon-btn-active', on);
+      el.soundBtn.textContent = SoundFX.isEnabled() ? '🔊' : '🔇';
       showToast(on ? 'Musik latar aktif' : 'Musik latar dimatikan');
     });
 
     el.soundBtn.addEventListener('click', function () {
       const on = SoundFX.toggle();
       el.soundBtn.textContent = on ? '🔊' : '🔇';
+    });
+
+    el.volumeSlider.addEventListener('input', function () {
+      SoundFX.setVolume(el.volumeSlider.value);
+      el.soundBtn.textContent = Number(el.volumeSlider.value) > 0 && SoundFX.isEnabled() ? '🔊' : '🔇';
     });
 
     el.chatForm.addEventListener('submit', function (e) {
